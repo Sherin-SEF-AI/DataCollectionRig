@@ -1,0 +1,160 @@
+# blucap BENCH config for THIS rig, running from the source tree as your
+# own user -- before install.sh has been run.
+#
+# Uses raw /dev/video0..5 rather than the /dev/cam_* udev symlinks, because
+# those only exist after the rules are installed. Camera ids encode the I2C
+# address so they are unambiguous.
+#
+# POSITIONS CORRECTED 2026-07-31 from session 20260731T100333Z-25b4247d. The
+# placeholder address-order mapping that was here before was wrong on all six
+# channels: front/rear swapped on both the wide and the narrow pair, and
+# left/right swapped. Evidence and method are documented in
+# packaging/99-blucap-cameras.rules. Roles (4x wide + 2x narrow) were correct
+# as shipped and are unchanged -- confirmed at a measured 2.14x focal ratio.
+#
+# HEADING ONLY: mounting angles, intrinsics and extrinsics remain unmeasured.
+# See docs/device-mapping.md section 6.
+#
+# !! The /dev/videoN numbering is assigned in probe order and is NOT stable   !!
+# !! across reboots or a deserializer re-train, so the device -> position     !!
+# !! pairing below can silently go stale. It was correct for the run above.   !!
+# !! Confirm with the command below before trusting this file again:          !!
+# !!                                                                          !!
+# !!   for d in /dev/video[0-5]; do echo -n "$d "; \                          !!
+# !!     udevadm info -a -n $d | grep -m1 'ATTR{name}'; done                  !!
+# !!                                                                          !!
+# !! Expected: video0=9-0043 video1=9-0044 video2=9-0045 video3=9-0046        !!
+# !!           video4=10-0044 video5=10-0046                                  !!
+# !! For anything beyond a bench run, install the udev rules and use the      !!
+# !! /dev/cam_* symlinks instead.
+#
+# For a real install use /etc/blucap/config.yaml (from packaging/config.yaml),
+# which maps the stable /dev/cam_* symlinks instead.
+
+cameras:
+- id: cam0_9_0043
+  device: /dev/video0
+  role: wide
+  position: rear          # was 'front' -- corrected, flow contracts (LK 0.960)
+  bitrate: 25000000
+  width: 1920
+  height: 1536
+  framerate: 30
+- id: cam1_9_0044
+  device: /dev/video1
+  role: wide
+  position: right         # was 'left' -- corrected, overlaps front cam at x=0.855
+  bitrate: 25000000
+  width: 1920
+  height: 1536
+  framerate: 30
+- id: cam2_9_0045
+  device: /dev/video2
+  role: wide
+  position: front         # was 'right' -- corrected, flow expands (LK 1.046)
+  bitrate: 25000000
+  width: 1920
+  height: 1536
+  framerate: 30
+- id: cam3_9_0046
+  device: /dev/video3
+  role: wide
+  position: left          # was 'rear' -- corrected, overlaps front cam at x=0.121
+  bitrate: 25000000
+  width: 1920
+  height: 1536
+  framerate: 30
+- id: cam4_10_0044
+  device: /dev/video4
+  role: narrow
+  position: rear          # was 'front' -- corrected, flow contracts (LK 0.965)
+  bitrate: 25000000
+  width: 1920
+  height: 1536
+  framerate: 30
+- id: cam5_10_0046
+  device: /dev/video5
+  role: narrow
+  position: front         # was 'rear' -- corrected, flow expands (LK 1.033)
+  bitrate: 25000000
+  width: 1920
+  height: 1536
+  framerate: 30
+encoder:
+  codec: h265
+  control_rate: 1
+  iframe_interval: 30
+  insert_sps_pps: true
+  maxperf_enable: true
+  fragment_duration_ms: 1000
+storage:
+  root: /var/tmp/blucap-sessions
+  segment_seconds: 60
+  min_free_gb: 5.0
+  warn_free_gb: 10.0
+  autostop_free_gb: 2.0
+  keep_free_gb_margin: 5.0
+# Drive every sensor from the deserializer's internal FSIN generator (mcu_pwm
+# at i2c 8-0042). The engine writes and reads back frame_sync_mode on every
+# camera at preflight, because the control defaults to 0 and does not survive a
+# reboot -- a rig that silently reverts to free-running looks perfectly healthy.
+# Measured here on 4 wide cameras, deserializer 1:
+#   off -> inter-camera spread 23155 us
+#   on  -> inter-camera spread 41 us median / 438 us max
+clocks:
+  capture_timestamps: hardware
+  probe_tsc_offset: true
+  tsc_probe_frames: 120
+frame_sync:
+  enabled: true
+  control: frame_sync_mode
+  require: true
+  verify_readback: true
+sync:
+  slot_us: 33333
+  # Sized for what blucap actually measures -- see the note in full-rig.yaml.
+  warn_spread_us: 5000
+  fail_spread_us: 25000
+  recover_seconds: 10
+  # NOT 33333. Under the internal trigger the sensors are clocked by the mcu_pwm
+  # generator, measured at 33345.5 us (29.9891 Hz) -- 374 ppm slower than their own
+  # crystal. Taken over a 102 s / 3050-frame baseline, where all four cameras
+  # agree to 0.03 us and the hardware and arrival stamps agree to 0.2 us.
+  # Leaving this at the nominal 33333 makes a correctly triggered session log a
+  # continuous sync.trigger_anomaly (43 of them on 16 Aug).
+  trigger_period_us: 33345
+  # Covers the generator's own +-100 ppm wander while still catching a camera
+  # that has fallen back to its crystal at 33333 us, 780 ppm away. The period is
+  # what proves the trigger is actually live.
+  trigger_ppm_tolerance: 200.0
+  trigger_anomaly_seconds: 45
+  min_cameras_for_spread: 2
+thermal:
+  warn_c: 85.0
+  critical_c: 95.0
+  zones: []
+watchdog:
+  stall_ms: 500
+  restart_window_s: 60
+  max_restarts_in_window: 1
+  restart_timeout_ms: 10000
+  systemd_watchdog_interval_s: 5.0
+metrics:
+  interval_seconds: 2.0
+  ring_minutes: 10
+  tegrastats_interval_ms: 1000
+  tegrastats_enabled: true
+thumbnails:
+  enabled: false
+  width: 320
+  height: 240
+  fps: 1
+  jpeg_quality: 70
+runtime:
+  control_socket: /tmp/blucap-hw/control.sock
+  event_socket: /tmp/blucap-hw/events.sock
+  runtime_dir: /tmp/blucap-hw
+  engine_event_log: /tmp/blucap-hw/engine-events.ndjson
+  log_level: INFO
+baseline:
+  enforce: false

@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blucap"
+version = "1.0.0"
+description = "Camera-only data collection engine for NVIDIA Jetson AGX Orin / GMSL2 ISX031 rigs"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+authors = [{ name = "BluCap" }]
+
+# NOTE: PyGObject (python3-gi) and the GStreamer 1.0 typelibs are SYSTEM packages on
+# JetPack; they are intentionally not listed here because pip cannot install the
+# NVIDIA-patched GStreamer stack. See README "Install on JetPack 7.2".
+dependencies = [
+    "pydantic>=2.6",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+gui = ["PyQt6>=6.6"]
+mcap = ["mcap>=1.1"]
+metrics = ["psutil>=5.9"]
+dev = ["pytest>=7.4", "pytest-asyncio>=0.23"]
+
+# BluCap Studio, the offline inspection application.
+#
+# numpy and OpenCV are NOT listed. Both come from the system on JetPack: the
+# only OpenCV build on this platform with both FFMPEG and GStreamer enabled is
+# the apt one (python3-opencv), and a pip wheel installed over it would shadow
+# it with a build that cannot open the recorded fragmented MP4 through NVDEC.
+# The venv is created with --system-site-packages for exactly this reason.
+#
+# cuda-python is the CUDA memory binding TensorRT needs to run inference from
+# Python. TensorRT itself is a system package (apt, /usr/lib/python3.12/
+# dist-packages) and likewise cannot come from pip on aarch64.
+studio = ["PyQt6>=6.6"]
+studio-gpu = ["cuda-python>=12.0"]
+
+[project.scripts]
+blucap-engine = "blucap.engine.__main__:main"
+blucap = "blucap.cli.main:main"
+blucap-gui = "blucap.gui.main:main"
+blucap-studio = "blucap.studio.cli:main"
+blucap-studio-gui = "blucap.studio.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+blucap = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+filterwarnings = ["ignore::DeprecationWarning"]

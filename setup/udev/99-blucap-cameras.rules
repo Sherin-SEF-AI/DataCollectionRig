@@ -1,0 +1,160 @@
+# blucap stable camera symlinks
+# Installed as /etc/udev/rules.d/99-blucap-cameras.rules
+#
+# =============================================================================
+# !!  THE POSITION MAPPING BELOW IS UNVERIFIED. IT IS A CONVENTION, NOT A   !!
+# !!  MEASUREMENT. DO NOT TREAT IT AS FACT UNTIL YOU HAVE CONFIRMED IT.     !!
+# =============================================================================
+#
+# What HAS been verified on this rig (2026-07-31):
+#   * six ISX031 cameras exist at I2C addresses 9-0043, 9-0044, 9-0045,
+#     9-0046, 10-0044 and 10-0046;
+#   * each one has a unique V4L2 ATTR{name} containing that address;
+#   * those six names are stable identifiers;
+#   * all six stream live 1920x1536 UYVY at 30 fps (captured and inspected);
+#   * ROLE IS OBSERVED, NOT GUESSED. Frames captured from each channel of the
+#     same scene were compared side by side. The four cameras on I2C bus 9 show
+#     the strong barrel distortion and room-filling FOV of the WIDE lens; the
+#     two on bus 10 are visibly magnified with near-straight lines, i.e.
+#     NARROW. That is a clean 4-wide + 2-narrow split along the two
+#     deserializers, matching the documented harness build.
+#     "Observed" is deliberately not "measured": the comparison is qualitative
+#     and no controlled FOV/grid measurement has been run on this rig. It is
+#     more than enough to assign role; it is not a source for a lens angle.
+#
+# What has NOT been verified:
+#   * WHICH PHYSICAL POSITION ON THE VEHICLE each camera occupies.
+#
+# Nobody has pointed a known target at one camera at a time and recorded which
+# address saw it. The role/position pairing below is constrained by the
+# observed lens split above (a narrow lens cannot be assigned to a wide slot),
+# but WITHIN that constraint the positions are assigned in ascending address
+# order. There is no reason to believe the harness was built in that order.
+#
+# CONSEQUENCE OF SHIPPING THIS UNVERIFIED: every frame is labelled with a
+# position that may be wrong, and nothing downstream can detect it. The video
+# looks perfect. Perception models trained on it learn the wrong geometry. The
+# error is found, if ever, long after the collection campaign has finished and
+# the vehicle has been re-purposed.
+#
+# BEFORE THE FIRST REAL COLLECTION, an installer must run the
+# one-camera-at-a-time verification procedure and correct this file:
+#
+#     docs/device-mapping.md    (installed at /opt/blucap/docs/device-mapping.md)
+#
+# In short: cover all six lenses, uncover one, capture a still from each
+# /dev/cam_* symlink in turn, and note which one sees the uncovered scene.
+# Repeat for all six. Then edit the SYMLINK+= values below AND the matching
+# `device:` entries in /etc/blucap/config.yaml, and re-run:
+#
+#     sudo udevadm control --reload-rules && sudo udevadm trigger
+#     sudo systemctl restart blucap-engine
+#
+# When the mapping HAS been confirmed on a unit, replace this banner with the
+# date, the name of the person who confirmed it and the vehicle identifier, so
+# the next maintainer can tell verified from assumed.
+#
+#
+# -----------------------------------------------------------------------------
+# WIDE vs NARROW CANNOT BE PROBED. IT COMES FROM THE PHYSICAL HARNESS.
+# -----------------------------------------------------------------------------
+#
+# This build is 4x wide + 2x narrow e-con STURDeCAM31. Both variants use the
+# SAME Sony ISX031 sensor and the SAME driver, and they report byte-identical
+# V4L2 attributes: same ATTR{name} prefix, same driver, same advertised formats
+# (UYVY/NV16 at 1920x1536 and 1920x1080, 30/60 fps). The lens is passive optics
+# in front of an identical sensor; there is no register, EEPROM field or V4L2
+# control exposed on this platform that distinguishes them.
+#
+# So role cannot be READ from the device. It has to be OBSERVED, by looking at
+# the pictures -- which is what gives the bus 9 = wide / bus 10 = narrow split
+# recorded in the banner above. The narrow lens is unmistakable next to the
+# wide one: the wide shows heavy barrel distortion and covers an entire room,
+# the narrow is magnified with nearly straight lines.
+#
+# Do not "improve" this by trying to auto-detect role from V4L2. It is not
+# there. Any tool claiming to detect it is guessing. If the harness is rebuilt
+# with a different lens arrangement, re-observe it with the procedure in
+# docs/device-mapping.md and update this file.
+#
+#
+# -----------------------------------------------------------------------------
+# WHY ATTR{name} AND NOT THE BUS PATH -- A REAL TRAP
+# -----------------------------------------------------------------------------
+#
+# The obvious-looking match is the parent bus path,
+# ATTRS{...}=="platform:tegra-capture-vi:N" or ENV{ID_PATH}. BOTH ARE WRONG AND
+# BOTH WILL SILENTLY PRODUCE A WORKING-LOOKING RULE SET THAT MAPS CAMERAS TO
+# THE WRONG SYMLINKS.
+#
+# Measured on this rig -- Bus info from `v4l2-ctl -d /dev/videoN --info`:
+#
+#     /dev/video0   platform:tegra-capture-vi:0   <-- shared
+#     /dev/video1   platform:tegra-capture-vi:0   <-- shared
+#     /dev/video2   platform:tegra-capture-vi:2   <-- shared
+#     /dev/video3   platform:tegra-capture-vi:2   <-- shared
+#     /dev/video4   platform:tegra-capture-vi:4
+#     /dev/video5   platform:tegra-capture-vi:5
+#
+# vi:0 is shared by video0 and video1; vi:2 by video2 and video3. A rule
+# matching vi:0 fires for BOTH devices, so both get the same symlink and
+# whichever is processed last wins -- non-deterministically, per boot.
+#
+# ENV{ID_PATH} is worse still: it is the string "platform-tegra-capture-vi" for
+# ALL SIX devices, with no index at all.
+#
+# ATTR{name} is the only per-device discriminator, and it is stable because it
+# encodes the sensor's I2C bus and address -- a property of how the hardware is
+# wired, not of probe order.
+#
+# (ATTR{index} also happens to be unique here: 0, 10, 12, 14, 16, 18. It is NOT
+# used, because that numbering is an artefact of how the driver registers video
+# nodes and carries no documented stability guarantee across a driver update.
+# ATTR{name} encodes the physical wiring and does.)
+#
+# Verify the attribute for yourself before editing:
+#     udevadm info -a -n /dev/video0 | grep 'ATTR{name}'
+#     for d in /dev/video[0-5]; do echo -n "$d "; \
+#       udevadm info -a -n $d | grep -m1 'ATTR{name}'; done
+#
+#
+# -----------------------------------------------------------------------------
+# PERMISSIONS
+# -----------------------------------------------------------------------------
+# GROUP="video", MODE="0660": readable and writable by the video group and
+# nobody else. The engine runs as User=blucap with SupplementaryGroups=video
+# (see blucap-engine.service), which is the ONLY privilege it needs to capture.
+# Do not widen this to 0666 -- the whole point of the group is that camera
+# access is an explicit grant.
+#
+# The 99- prefix makes these rules run after the stock 60-persistent-v4l.rules,
+# so the by-path and by-id links are already in place and our SYMLINK+= adds to
+# them rather than racing them.
+# =============================================================================
+
+
+# --- Deserializer A, I2C bus 9 -- all four OBSERVED as WIDE lenses ----------
+#
+# Role  = observed (wide).      Position = UNVERIFIED, assigned in address order.
+
+SUBSYSTEM=="video4linux", ATTR{name}=="vi-output, isx031 9-0043", SYMLINK+="cam_front_wide", GROUP="video", MODE="0660"
+
+SUBSYSTEM=="video4linux", ATTR{name}=="vi-output, isx031 9-0044", SYMLINK+="cam_left", GROUP="video", MODE="0660"
+
+SUBSYSTEM=="video4linux", ATTR{name}=="vi-output, isx031 9-0045", SYMLINK+="cam_right", GROUP="video", MODE="0660"
+
+SUBSYSTEM=="video4linux", ATTR{name}=="vi-output, isx031 9-0046", SYMLINK+="cam_rear_wide", GROUP="video", MODE="0660"
+
+
+# --- Deserializer B, I2C bus 10 -- both OBSERVED as NARROW lenses -----------
+#
+# Role  = observed (narrow).    Position = UNVERIFIED, assigned in address order.
+#
+# Only two positions carry a narrow lens in this build, so these two rules are
+# the only place cam_front_narrow and cam_rear_narrow can come from. If the
+# verification procedure shows they are swapped, exchange these two SYMLINK+=
+# values (and the matching `device:` lines in config.yaml) -- nothing else.
+
+SUBSYSTEM=="video4linux", ATTR{name}=="vi-output, isx031 10-0044", SYMLINK+="cam_front_narrow", GROUP="video", MODE="0660"
+
+SUBSYSTEM=="video4linux", ATTR{name}=="vi-output, isx031 10-0046", SYMLINK+="cam_rear_narrow", GROUP="video", MODE="0660"

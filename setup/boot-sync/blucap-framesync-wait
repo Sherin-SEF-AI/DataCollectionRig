@@ -1,0 +1,33 @@
+#!/bin/sh
+# Wait until all six STURDeCAM31/ISX031 capture nodes are ready to accept a
+# frame_sync_mode write, then exit 0. Exit 1 (loudly) if they are not ready
+# within the timeout.
+#
+# WHY THIS EXISTS: the isx031 subdev binds a moment AFTER its /dev/videoN node
+# is created. A frame_sync_mode write issued in that window errors out, and
+# blucap-framesync.service deliberately fails hard on a partial apply -- so
+# without this wait the rig would come up unsynced and the unit would show as
+# failed on every boot.
+#
+# Readability of the control is used as the readiness probe: it exercises the
+# same VIDIOC_G_EXT_CTRLS path the write will use, without changing state.
+set -u
+TIMEOUT=${TIMEOUT:-60}
+NODES="0 1 2 3 4 5"
+i=0
+while [ "$i" -lt "$TIMEOUT" ]; do
+    n=0
+    for d in $NODES; do
+        if /usr/bin/v4l2-ctl -d "/dev/video$d" --get-ctrl frame_sync_mode >/dev/null 2>&1; then
+            n=$((n + 1))
+        fi
+    done
+    if [ "$n" -eq 6 ]; then
+        echo "all six ISX031 nodes ready after ${i}s"
+        exit 0
+    fi
+    i=$((i + 1))
+    sleep 1
+done
+echo "only $n/6 ISX031 nodes ready after ${TIMEOUT}s" >&2
+exit 1

@@ -1,0 +1,24 @@
+# Vendor proprietary — obtain from e-con Systems, not redistributed
+STURDeCAM31_CUOAGX*/
+*.ko
+*.dtbo
+
+# Recorded session data — contains identifiable people and vehicle trajectories
+data/
+sessions/
+*.mkv
+*.mp4
+*.ts.csv
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store

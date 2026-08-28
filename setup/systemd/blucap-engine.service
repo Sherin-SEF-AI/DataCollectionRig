@@ -1,0 +1,346 @@
+# blucap recording engine -- installed as /etc/systemd/system/blucap-engine.service
+#
+# Every non-obvious directive below is commented with its CONSEQUENCE, not just
+# its meaning. This unit runs unattended in a vehicle; the next person to touch
+# it will be doing so remotely, at a depot, with a truck waiting.
+#
+# Local changes go in a drop-in, never by editing this file (the installer
+# overwrites it):
+#     sudo systemctl edit blucap-engine
+
+[Unit]
+Description=blucap camera data collection engine (6x GMSL2 ISX031)
+Documentation=file:///opt/blucap/docs/device-mapping.md
+
+# The camera nodes are created by the tegra-capture-vi driver during boot and
+# the /dev/cam_* symlinks by our udev rules. Waiting for udev's initial
+# coldplug to finish avoids a start-up race in which the engine opens
+# /dev/cam_front_wide before udev has created it and fails preflight on a rig
+# that is in fact perfectly healthy.
+#
+# Yes, systemd-udev-settle.service is deprecated, and systemd 255 (this image)
+# still ships it as a static unit. It is used here with open eyes:
+#   - The correct modern alternative is BindsTo=/After= on .device units
+#     (dev-cam_front_wide.device), which needs TAG+="systemd" in the udev
+#     rules. It is rejected because a .device dependency makes the unit REFUSE
+#     TO START when any one camera is absent. This engine is specifically
+#     designed to record with five cameras and mark the session DEGRADED; a
+#     single dead GMSL link must never cost the whole route's data.
+#   - Plain After=systemd-udevd.service does not guarantee coldplug completed.
+# The cost is a small, bounded boot delay. The benefit is that the common start
+# is clean rather than relying on the Restart=on-failure loop to paper over a
+# race. If settle is ever removed, drop these two lines: the engine's preflight
+# plus the restart loop below still converge, just noisily.
+After=systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+# Frame timestamps are recorded on both CLOCK_MONOTONIC and CLOCK_REALTIME.
+# Monotonic is authoritative and unaffected by this, but the realtime stamps
+# written into the manifest and sidecars are only meaningful if the clock has
+# been disciplined. Starting after time-sync.target means the common case is a
+# trusted wall clock; when it is not, the engine records the clock as untrusted
+# rather than pretending otherwise (chronyc is not installed on this image --
+# the source is systemd-timesyncd, queried via timedatectl).
+After=time-sync.target
+Wants=time-sync.target
+
+# Refuse to start (rather than crash-loop) when the storage filesystem is not
+# mounted. On this rig /data lives on the root NVMe, so this resolves to
+# -.mount; if /data is moved to its own device this directive is what makes
+# systemd wait for it.
+RequiresMountsFor=/data
+
+# Fail loudly and immediately if the config was never installed, instead of
+# entering the Restart=on-failure loop below and burning five restarts.
+#
+# ASSERT, NOT CONDITION -- the difference matters and is easy to get wrong.
+# systemd.unit(5): an unmet Condition* causes the start job to be *skipped* and
+# the unit is "considered to be in a clean state", so `systemctl start` EXITS 0,
+# the unit sits at inactive(dead), and a fleet health check scanning for failed
+# units sees nothing wrong while the vehicle records nothing at all. An unmet
+# Assert* fails the start job and logs the failed check. A missing config is a
+# deployment fault that must be visible, so it is an assertion.
+AssertPathExists=/etc/blucap/config.yaml
+
+# Restart=on-failure with RestartSec=5 would otherwise retry forever. If the
+# engine cannot stay up through 5 attempts in 5 minutes the fault is not
+# transient (bad config, dead camera, full disk) and continued restarting only
+# obscures the original journal entry. The unit lands in "failed" where a fleet
+# health check can see it.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+# Type=notify: systemd holds the unit in "activating" until the engine sends
+# READY=1, which it does only after every pipeline is built, the control socket
+# is listening and preflight has passed. A dependent unit or an operator script
+# that waits on this service therefore waits for a genuinely usable engine, not
+# merely for a process that has been forked.
+Type=notify
+
+# Only the main process may send notifications. Prevents a GStreamer helper or
+# any other child from sending READY=1 or WATCHDOG=1 on the engine's behalf --
+# i.e. from keeping the watchdog alive while the main event loop is wedged,
+# which is the exact failure the watchdog exists to catch.
+NotifyAccess=main
+
+# systemd kills and restarts the engine if it goes 15 s without WATCHDOG=1.
+# The engine pings every 5 s (watchdog.systemd_watchdog_interval_s in
+# config.yaml), so three consecutive missed pings are required -- a wedged
+# asyncio loop, not one slow iteration.
+#
+# THESE TWO VALUES MUST BE CHANGED TOGETHER. Lowering WatchdogSec below ~3x the
+# ping interval will kill a healthy engine mid-recording; raising it delays
+# recovery from a genuine hang, during which every camera is silently dropping
+# frames.
+WatchdogSec=15
+
+ExecStart=/opt/blucap/bin/blucap-engine --config /etc/blucap/config.yaml
+
+# on-failure, not always: a clean stop (operator, or the thermal/disk autostop
+# path, both of which exit 0 after finalising the manifest) must stay stopped.
+# Restarting after a deliberate thermal stop would put the hardware straight
+# back into the condition that triggered it.
+Restart=on-failure
+RestartSec=5
+
+# --- Shutdown -------------------------------------------------------------
+# SIGTERM starts a clean stop: EOS is pushed into every pipeline, the current
+# fMP4 fragments are finalised, sidecars are flushed and the manifest is closed
+# with a verdict. The engine promises this in under 5 s.
+KillSignal=SIGTERM
+
+# TimeoutStopSec=15 gives 3x that margin before systemd escalates to SIGKILL.
+# A SIGKILL here costs the in-flight segment of all six cameras and leaves the
+# manifest marked incomplete (recoverable on next start, but flagged). The
+# margin is cheap; shortening it to "tighten shutdown" is a false economy.
+TimeoutStopSec=15
+
+# mixed: SIGTERM goes to the main process ONLY, so the engine drives its own
+# ordered shutdown of the GStreamer threads. With the default "control-group"
+# every child would receive SIGTERM simultaneously and encoder threads could
+# die before the muxer had written its moov/mfra, producing unplayable tails.
+# The final SIGKILL, if it comes to that, still goes to the whole cgroup so
+# nothing is left behind.
+KillMode=mixed
+
+# systemd itself only needs to wait ~5 s for the engine's clean stop; give the
+# operator-visible timeout the same generous margin on start-up, where the
+# first-run GStreamer plugin scan can be slow.
+TimeoutStartSec=60
+
+# --- Identity -------------------------------------------------------------
+# Dedicated system account created by install.sh. The engine never needs root:
+# it opens character devices it has group access to, and writes to directories
+# it owns.
+User=blucap
+Group=blucap
+
+# The single privilege that matters. /dev/video* and the /dev/cam_* symlinks
+# are mode 0660 root:video (see 99-blucap-cameras.rules), so without this the
+# engine gets EACCES on every camera and preflight fails on all six at once.
+# 'video' for the /dev/video* camera nodes; 'dialout' for the serial
+# sensors. The blucap user is in neither by default, and a missing
+# dialout is the single most likely first-deploy failure for the IMU and
+# GNSS: the tty nodes are root:dialout 0660, so the engine gets EACCES
+# and reports the sensor absent while the cameras record normally.
+SupplementaryGroups=video dialout
+
+# 0027: files the engine creates are rw for blucap, r for the blucap group,
+# nothing for others. Session video and the operator sockets are not world
+# readable. The control socket is explicitly chmod'd 0660 by the engine.
+UMask=0027
+
+# --- Scheduling: protect the capture path ---------------------------------
+# Capture is a soft-real-time workload. Six pipelines must each drain a V4L2
+# buffer queue before the deserializer refills it; losing the CPU for one frame
+# period is a dropped frame that no amount of later CPU makes up for.
+#
+# Nice=-5 puts the engine ahead of normal user work (an operator's SSH session,
+# a background rsync of yesterday's data) without entering the range where it
+# can starve kernel threads or the NVIDIA capture workers. systemd applies this
+# while still privileged, before dropping to User=blucap, so no CAP_SYS_NICE is
+# needed at runtime.
+Nice=-5
+
+# best-effort priority 0 is the highest non-realtime I/O class. Six streams
+# writing ~19 MB/s must not queue behind a bulk copy of a previous session.
+#
+# Deliberately NOT IOSchedulingClass=realtime: RT I/O can starve the journal
+# and the filesystem's own metadata writeback, which on a full disk is how you
+# turn a dropped-frame incident into an unmountable filesystem.
+IOSchedulingClass=best-effort
+IOSchedulingPriority=0
+
+# The engine is the reason this machine exists. If memory pressure forces the
+# kernel to choose a victim, it must not choose the recording that is in
+# progress and cannot be repeated.
+OOMScoreAdjust=-500
+
+# Six pipelines x (V4L2 buffers + encoder buffers + muxer) plus a socket per
+# connected client. 1024 is reachable on a bad day; 65536 removes the ceiling
+# as a variable entirely.
+LimitNOFILE=65536
+
+# Bounds a runaway thread leak in a GStreamer element without constraining
+# normal operation (steady state is well under 200 threads for six pipelines).
+TasksMax=512
+
+# --- Directories ----------------------------------------------------------
+# /run/blucap, holding control.sock and events.sock. Created before the unit
+# starts, with the right owner and mode.
+#
+# RuntimeDirectoryPreserve=yes keeps the DIRECTORY (not the sockets' usefulness)
+# across a stop. It is required, not cosmetic: blucap-tmpfiles.conf documents
+# that `blucap` CLI clients and `blucap doctor` must be able to resolve
+# /run/blucap while the engine is stopped so they can report "engine not
+# running" rather than failing on a missing path. With the default
+# (RuntimeDirectoryPreserve=no) systemd deletes the directory on stop and the
+# tmpfiles.d entry only recreates it at the NEXT boot, so the two files would
+# contradict each other for the whole interval in between.
+#
+# This does not reintroduce the stale-socket hazard it might look like it does.
+# /run is a tmpfs, so a reboot always starts clean, and blucap.engine.rpc
+# unlinks any leftover socket path before bind() -- a socket left behind by a
+# SIGKILLed engine would otherwise make bind() fail EADDRINUSE. A client that
+# connects to a leftover socket with no listener gets ECONNREFUSED immediately;
+# it does not wait forever.
+RuntimeDirectory=blucap
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+
+# /var/log/blucap, holding engine-events.ndjson (the cross-session event log)
+# and its rotations. Preserved across restarts -- the whole point of that log
+# is to explain what happened between sessions, including the crash.
+LogsDirectory=blucap
+LogsDirectoryMode=0750
+
+# /var/lib/blucap. Writable, persistent, owned by blucap. Used for the
+# GStreamer plugin registry cache below. Without a writable state directory,
+# GStreamer re-scans every plugin on every start (seconds of added start-up on
+# the NVIDIA plugin set) and logs a registry warning each time.
+StateDirectory=blucap
+StateDirectoryMode=0750
+
+# --- Environment ----------------------------------------------------------
+# User=blucap has no home directory (--no-create-home). Left unset, HOME is
+# /nonexistent and GLib/GStreamer attempt to write caches into an unwritable
+# path. Pointing HOME and XDG_CACHE_HOME at the StateDirectory turns a recurring
+# warning and a repeated plugin scan into a one-off cost on first start.
+Environment=HOME=/var/lib/blucap
+Environment=XDG_CACHE_HOME=/var/lib/blucap/cache
+Environment=XDG_RUNTIME_DIR=/run/blucap
+Environment=GST_REGISTRY=/var/lib/blucap/gstreamer-1.0-registry.bin
+
+# GST_DEBUG=1 is ERROR only, and it RAISES verbosity rather than lowering it.
+# Measured on this build: with GST_DEBUG unset, Gst.debug_get_default_threshold()
+# is GST_LEVEL_NONE (0) -- GStreamer logs nothing at all. Level 1 is chosen so
+# that a fatal element error lands in the journal next to the engine's own
+# account of the same failure, instead of the engine reporting "pipeline went to
+# NULL" with no element-level cause anywhere on the machine.
+#
+# Do not raise it further in a vehicle: level 2 (WARNING) is noisy on the NVIDIA
+# elements over a multi-hour session and anything at 3+ measurably perturbs
+# capture timing. Raise it in a drop-in for bench diagnosis only.
+Environment=GST_DEBUG=1
+Environment=GST_DEBUG_NO_COLOR=1
+
+# Python must not buffer: a buffered stderr loses the last few KiB of output on
+# SIGKILL -- precisely the output that explains why the SIGKILL was needed.
+Environment=PYTHONUNBUFFERED=1
+
+# A stray .pyc write attempt under ProtectSystem=strict is pure noise.
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=blucap-engine
+
+# --- Hardening ------------------------------------------------------------
+# Everything here has been checked against a live six-camera capture. See the
+# "DO NOT ADD" block at the end before adding more.
+
+# The engine can never gain privileges via setuid/setgid binaries or file
+# capabilities, including through any subprocess it spawns (tegrastats,
+# nvpmodel, modinfo). Free of cost here -- nothing in the engine needs it.
+NoNewPrivileges=yes
+
+# The entire filesystem is mounted read-only except the paths listed below.
+# /etc/blucap/config.yaml is therefore read-only to the engine, which is the
+# intent: the running engine must not be able to rewrite the config that its
+# own manifests claim it was started with.
+#
+# NOTE: ProtectSystem does NOT touch /dev. It is safe with camera access.
+ProtectSystem=strict
+
+# The three writable paths, and the only three. Each must EXIST at start or
+# systemd fails to set up the mount namespace -- install.sh creates all three,
+# and RuntimeDirectory=/LogsDirectory= above guarantee two of them.
+#   /data           session storage (video, sidecars, manifests)
+#   /var/log/blucap cross-session event log + rotations
+#   /run/blucap     control.sock, events.sock
+ReadWritePaths=/data /var/log/blucap /run/blucap
+
+# Every user's home directory is made inaccessible. The engine has no business
+# in one, and this closes the obvious path by which a compromised engine could
+# read an operator's SSH keys.
+ProtectHome=yes
+
+# Private /tmp and /var/tmp, unmounted on stop. GStreamer and the NVIDIA stack
+# both scribble in /tmp; this keeps that out of the shared namespace and
+# guarantees it is cleaned up even after a SIGKILL.
+PrivateTmp=yes
+
+# ==========================================================================
+# DO NOT ADD THE FOLLOWING. READ THIS BEFORE "HARDENING" THIS UNIT FURTHER.
+# ==========================================================================
+#
+# A future maintainer running systemd-analyze security WILL be told to add
+# these. Each one breaks capture. This is not theoretical -- they are the exact
+# directives a hardening checklist recommends for a service like this.
+#
+#   PrivateDevices=yes
+#       Replaces /dev with a minimal private instance containing only
+#       null/zero/full/random/urandom/tty. /dev/video0..5 and every /dev/cam_*
+#       symlink DISAPPEAR from the engine's namespace. It also strips the
+#       NVIDIA device nodes (/dev/nvhost-*, /dev/nvmap) that nvv4l2h265enc and
+#       nvvidconv require. Result: all six cameras fail to open, preflight
+#       fails, the unit crash-loops. The failure looks like a hardware fault
+#       (ENOENT on a device that plainly exists in a shell) which is why it
+#       costs hours to diagnose. There is no partial version of this that
+#       works -- PrivateDevices= is all or nothing.
+#
+#   DevicePolicy=closed  /  DevicePolicy=strict
+#       Same outcome by a different mechanism (cgroup device controller). If
+#       you genuinely need a device allow-list you must enumerate not only
+#       char-major 81 (video4linux) but the whole NVIDIA capture and encoder
+#       set -- nvhost-ctrl, nvhost-ctrl-gpu, nvhost-nvdec, nvhost-msenc,
+#       nvhost-vic, nvmap, nvidiactl and more -- whose major numbers are
+#       assigned dynamically at boot and are NOT stable across a JetPack
+#       upgrade. The allow-list will silently rot into a broken deployment at
+#       the next update. Group membership (SupplementaryGroups=video) plus
+#       udev's 0660 root:video ownership already gives exactly the access
+#       required and nothing else.
+#
+#   MemoryDenyWriteExecute=yes
+#       The NVIDIA userspace stack JIT-compiles. This kills the encoder.
+#
+#   RestrictAddressFamilies=AF_UNIX
+#       Looks safe -- the control and event sockets are AF_UNIX -- but the
+#       NVIDIA multimedia libraries open AF_NETLINK for device enumeration.
+#       If you set this, AF_NETLINK must be included.
+#
+#   ProtectKernelModules=yes / ProtectKernelTunables=yes
+#       platform_info.py shells out to modinfo to record the exact camera
+#       driver build in every manifest, and reads sysfs. These make that probe
+#       return null. The engine will still record -- it never fabricates a
+#       value -- but every manifest permanently loses the driver provenance
+#       that lets you answer "which driver produced this data?" a year later.
+#
+# If you must change any of this, prove it with a real six-camera capture:
+#     systemctl start blucap-engine && blucap doctor && blucap record --seconds 60
+# and confirm all six cameras appear in the resulting manifest.
+# ==========================================================================
+
+[Install]
+WantedBy=multi-user.target

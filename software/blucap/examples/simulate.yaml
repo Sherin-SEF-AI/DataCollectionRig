@@ -1,0 +1,74 @@
+# blucap SIMULATE config -- runs on any machine, no capture hardware.
+# videotestsrc + x264enc stand in for v4l2src + NVENC, with IDENTICAL caps.
+# Sockets live in /tmp because AF_UNIX paths are limited to ~108 bytes.
+# Two cameras, not six: 1920x1536 software encode is CPU-bound.
+
+cameras:
+- id: front_wide
+  device: /dev/cam_front_wide
+  role: wide
+  position: front
+  bitrate: 4000000
+  width: 1920
+  height: 1536
+  framerate: 30
+- id: left
+  device: /dev/cam_left
+  role: wide
+  position: left
+  bitrate: 4000000
+  width: 1920
+  height: 1536
+  framerate: 30
+encoder:
+  codec: h265
+  control_rate: 1
+  iframe_interval: 30
+  insert_sps_pps: true
+  maxperf_enable: true
+  fragment_duration_ms: 1000
+storage:
+  root: ./_sessions
+  segment_seconds: 10
+  min_free_gb: 1.0
+  warn_free_gb: 2.0
+  autostop_free_gb: 0.5
+  keep_free_gb_margin: 5.0
+sync:
+  slot_us: 33333
+  warn_spread_us: 33333
+  fail_spread_us: 50000
+  recover_seconds: 10
+  trigger_period_us: 33333
+  trigger_ppm_tolerance: 100.0
+  trigger_anomaly_seconds: 10
+  min_cameras_for_spread: 2
+thermal:
+  warn_c: 85.0
+  critical_c: 95.0
+  zones: []
+watchdog:
+  stall_ms: 500
+  restart_window_s: 60
+  max_restarts_in_window: 1
+  restart_timeout_ms: 10000
+  systemd_watchdog_interval_s: 5.0
+metrics:
+  interval_seconds: 2.0
+  ring_minutes: 10
+  tegrastats_interval_ms: 1000
+  tegrastats_enabled: true
+thumbnails:
+  enabled: false
+  width: 320
+  height: 240
+  fps: 1
+  jpeg_quality: 70
+runtime:
+  control_socket: /tmp/blucap-sim/control.sock
+  event_socket: /tmp/blucap-sim/events.sock
+  runtime_dir: /tmp/blucap-sim
+  engine_event_log: /tmp/blucap-sim/engine-events.ndjson
+  log_level: INFO
+baseline:
+  enforce: false

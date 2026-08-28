@@ -1,0 +1,72 @@
+STURDeCAM31 / e-CAM_CUOAGX_DESER_8 REV X3  --  GMSL port mapping
+Host: Jetson AGX Orin 64GB (P3701-0005), L4T R39.2.0 / JetPack 7.2, kernel 6.8.12-1021-tegra
+Boot in the attached dmesg.txt: 2026-07-23 10:04 IST (all 6 cameras probe and stream OK)
+
+Total cameras connected: 6  (4x Wide 128.7 deg + 2x Narrow 54 deg)
+
+=====================================================================
+DESERIALIZER 1  --  i2c bus 9  --  all 4 ports populated
+=====================================================================
+ SIO port | i2c addr | /dev/video | Lens        | Serial (driver-read) | ISP bootdata
+ ---------+----------+------------+-------------+----------------------+-------------
+    A     |  9-0043  |  video0    | Wide   (FQ) | D1-eECCFQ-DUMMY      | 3.1.2.1
+    B     |  9-0044  |  video1    | Wide   (FQ) | D1-eECCFQ-DUMMY      | 3.1.2.1
+    C     |  9-0045  |  video2    | NARROW (FS) | D1-eECCFS-DUMMY      | 3.1.1.3
+    D     |  9-0046  |  video3    | Wide   (FQ) | D1-eECCFQ-DUMMY      | 3.1.2.1
+
+=====================================================================
+DESERIALIZER 2  --  i2c bus 10  --  2 of 4 ports populated
+=====================================================================
+ SIO port | i2c addr | /dev/video | Lens        | Serial (driver-read) | ISP bootdata
+ ---------+----------+------------+-------------+----------------------+-------------
+    A     | 10-0043  |    --      |     --      | (NO CAMERA CONNECTED)
+    B     | 10-0044  |  video4    | NARROW (FS) | D1-eECCFS-DUMMY      | 3.1.1.3
+    C     | 10-0045  |    --      |     --      | (NO CAMERA CONNECTED)
+    D     | 10-0046  |  video5    | Wide   (FQ) | D1-eECCFQ-DUMMY      | 3.1.2.1
+
+Summary for mapping the boot data in dmesg.txt:
+  * WIDE (128.7 deg, lens FQ, bootdata 3.1.2.1): deser 1 ports A, B, D + deser 2 port D
+  * NARROW (54 deg, lens FS, bootdata 3.1.1.3):  deser 1 port C + deser 2 port B
+  * Deser 2 ports A and C are unused (their probe failures in the log are expected).
+
+Grep lines in dmesg.txt that confirm this:
+  grep -E "Current SIO ports|Camera Serial Number|Lens identifier|ISP BOOTDATA VERSION" dmesg.txt
+
+=====================================================================
+NOTE ON THE SERIAL NUMBERS  (please read)
+=====================================================================
+The two narrow cameras shipped with a BLANK MCU serial number and ISP boot
+data flash version 0, so on first boot the driver could not resolve their lens
+ID and logged:
+
+  isx031: Bootdata flash version is 0, cannot determine ISP patch boot data to load
+  isx031: Unable to find the Patch ISP bootdata file
+  isx031: ISP Bootdata Version Mismatch
+
+They now correctly resolve to lens FS / bootdata 3.1.1.3 (as shown above), but
+the serial they carry is "D1-eECCFS-DUMMY" -- the driver's own auto-generated
+fallback string from map_isp_bootdata_version_to_serial_num(), not a
+factory-programmed serial. The 4 wide cameras likewise carry a generated
+"D1-eECCFQ-DUMMY" serial rather than a real factory serial.
+
+Question for e-con: should these units have shipped with real factory serial
+numbers and pre-programmed ISP boot data? If so, what is the correct procedure
+to provision them, and does running on the generated DUMMY serial have any
+effect on ISP calibration accuracy?
+
+=====================================================================
+SECOND ISSUE: hardware frame sync (FSYNC) never engages
+=====================================================================
+The frame-sync generator is confirmed running (mcu_pwm at i2c-8 0x42 reports
+PWM_Freq: 30, Pulse: 2) and the deserializer board switch is set to INT_TRIG,
+but enabling V4L2 control frame_sync_mode=1 on all cameras (with manual
+exposure set below one 30 Hz period, per the documented requirement) produces
+NO change in cross-camera start-of-frame alignment -- the cameras stay in
+free-run with a random-per-session phase offset.
+
+Observation from the driver source: GPIO_state_control(LINE1_ON/LINE2_ON,
+D1_MPF2/D2_MPF2) is EXPORT_SYMBOL'd but appears to have no call sites, so the
+generated pulse may never be gated onto the sensor trigger pins.
+
+Question for e-con: what is the correct sequence to ARM the FSYNC lines so the
+trigger actually reaches the sensors?

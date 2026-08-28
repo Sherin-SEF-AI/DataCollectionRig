@@ -1,0 +1,14 @@
+# Tag the six STURDeCAM31/ISX031 capture nodes with "systemd".
+#
+# WHY: systemd only instantiates an ACTIVE dev-videoN.device unit for a device
+# that carries the "systemd" udev tag. These nodes ship with
+# TAGS=:uaccess:seat: and no systemd tag, so dev-video0.device and
+# dev-video5.device sit "loaded / inactive (dead)" forever. That makes
+# blucap-framesync.service's After=/Wants=dev-video0.device dev-video5.device
+# a no-op: the service is free to run before /dev/video* exist, every
+# v4l2-ctl call fails, and its deliberate "fail loudly" ExecStart exits 1 on
+# each boot.
+#
+# Verify after installing:
+#   systemctl list-units --type=device | grep video    # 6 units, all active
+SUBSYSTEM=="video4linux", ATTR{name}=="vi-output, isx031 *", TAG+="systemd"

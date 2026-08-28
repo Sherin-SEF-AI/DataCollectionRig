@@ -1,0 +1,72 @@
+# blucap stable serial-sensor symlinks and FTDI latency tuning
+# Installed as /etc/udev/rules.d/99-blucap-sensors.rules
+#
+# =============================================================================
+# Two jobs. The second one is not cosmetic -- it is load-bearing for timing.
+# =============================================================================
+#
+# 1. STABLE NAMES.
+#
+#    /dev/ttyUSB0 and /dev/ttyACM0 are assigned in probe order. Replug the
+#    devices in a different sequence, or add any other USB serial adapter, and
+#    the numbers move. The engine must never open a camera-shaped hole and find
+#    an IMU in it, so config.yaml refers only to the symlinks created here.
+#
+#    Matched on idVendor/idProduct, which identifies the *model*. If this rig
+#    ever carries two devices of the same model, extend the match with
+#    ATTRS{serial} -- the Xsens board reports DBBGIZ5Z, and the u-blox reports
+#    an empty serial, so a second u-blox would need a bus-path match instead.
+#
+# 2. FTDI LATENCY TIMER -- measured, and the default is wrong for this use.
+#
+#    The Xsens development board presents through an FTDI bridge. Read on this
+#    rig before any change:
+#
+#        $ cat /sys/bus/usb-serial/devices/ttyUSB0/latency_timer
+#        16
+#
+#    The bridge holds received bytes until its internal buffer fills OR that
+#    timer expires. At 100 Hz the sample period is 10 ms, so a 16 ms hold is
+#    longer than one whole sample: arrival timestamps arrive in bursts and
+#    cannot date a sample on their own.
+#
+#    Measured consequence, 30 s of live capture at 99.98 Hz with the timer at
+#    its default 16:
+#
+#        residual p50 26.2 ms   p95 52.6 ms   max 54.8 ms
+#
+#    The clock fit still recovers a clean -33.7 ppm drift from that, because
+#    blucap.sensors.timefit selects the least-delayed sample per second rather
+#    than averaging -- but the residual is what bounds how well any individual
+#    sample can be dated, and 26 ms is far worse than this hardware can do.
+#    Setting the timer to 1 ms is the single cheapest improvement available.
+#
+#    The engine reads the value back at open and records it in the manifest, so
+#    a session captured on a host where this rule did not apply is identifiable
+#    after the fact rather than merely, silently, worse.
+#
+# After editing:
+#     sudo udevadm control --reload-rules && sudo udevadm trigger
+#     (or replug the device)
+#
+# Verify:
+#     ls -l /dev/blucap_imu /dev/blucap_gnss
+#     cat /sys/bus/usb-serial/devices/ttyUSB0/latency_timer     # expect 1
+# =============================================================================
+
+
+# --- Xsens MTi-1 series development board ------------------------------------
+# 2639:0300, serial DBBGIZ5Z on this rig. Real UART behind FTDI, so the baud
+# rate in config.yaml is honoured.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2639", ATTRS{idProduct}=="0300", SYMLINK+="blucap_imu", GROUP="dialout", MODE="0660"
+
+# --- u-blox NEO-F9P ----------------------------------------------------------
+# 1546:01a9. USB CDC-ACM: the configured baud rate is ignored by the link, which
+# runs at USB speed. There is no latency timer to tune on this driver.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1546", ATTRS{idProduct}=="01a9", SYMLINK+="blucap_gnss", GROUP="dialout", MODE="0660"
+
+# --- FTDI latency timer ------------------------------------------------------
+# Applied to the usb-serial device rather than the tty, because latency_timer
+# is an attribute of the bridge port. Scoped to the Xsens vendor id so this
+# rule cannot retune an unrelated FTDI adapter somebody plugs in later.
+ACTION=="add|change", SUBSYSTEM=="usb-serial", DRIVER=="ftdi_sio", ATTRS{idVendor}=="2639", ATTR{latency_timer}="1"

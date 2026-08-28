@@ -1,0 +1,102 @@
+# blucap log rotation
+# Installed as /etc/logrotate.d/blucap
+#
+# SCOPE: this file covers ONLY /var/log/blucap/*.log -- ancillary text logs.
+#
+# It deliberately does NOT cover two things:
+#
+#   1. engine-events.ndjson
+#      The engine rotates that file ITSELF, by size, using the
+#      runtime.engine_event_log_max_bytes / _backups settings in config.yaml
+#      (64 MiB x 6 = 384 MiB worst case). Self-rotation is required because the
+#      engine holds the file open for the life of the process and appends
+#      structured records to it continuously. If logrotate renamed it out from
+#      under the running engine, the engine would keep writing to the renamed
+#      inode and the "current" log would stay empty until the next restart --
+#      i.e. exactly during the incident you are trying to diagnose.
+#      The rotated files it produces (engine-events.ndjson.1 ... .5) are also
+#      excluded, hence the *.log glob rather than a bare *.
+#
+#   2. Per-session logs under /data/sessions/<id>/engine.log
+#      Those are part of the recorded artefact. They are the record of what
+#      happened during that specific session and are delivered alongside the
+#      video and the manifest. Rotating, compressing or truncating them would
+#      corrupt a deliverable. Session data retention is a separate, deliberate
+#      operator action (`blucap sessions rm`), never an automatic one.
+
+/var/log/blucap/*.log {
+    # Rotate on schedule AND on size, whichever comes first. A vehicle can be
+    # parked for a fortnight (daily rotation fires, log stays small) or collect
+    # for eighteen hours straight (the size trigger fires several times a day).
+    # Both regimes have to stay bounded.
+    #
+    # maxsize, NOT size. They are not synonyms and the difference is silent:
+    #   size 32M    sets the rotation CRITERION to size and thereby REPLACES
+    #               `daily` -- the schedule stops applying entirely, and a log
+    #               that never reaches 32 MiB is never rotated at all.
+    #   maxsize 32M keeps `daily` as the criterion and rotates EARLY when the
+    #               file exceeds 32 MiB. That is the "whichever comes first"
+    #               behaviour this comment describes.
+    # (`minsize` is the third member of the family and does the opposite of
+    # what is wanted here: it suppresses the daily rotation until the size is
+    # reached.)
+    daily
+    maxsize 32M
+
+    # 14 rotations. With `daily` that is a fortnight of history -- long enough
+    # to cover a collection campaign and the week after it, when the questions
+    # arrive. Combined with `size`, the true bound is what matters:
+    # 14 x 32 MiB compressed at roughly 10:1 for text is well under 100 MiB.
+    rotate 14
+
+    # Compress, but leave the most recent rotation uncompressed so that a
+    # first-look `tail`/`grep` after an incident needs no extra step.
+    compress
+    delaycompress
+
+    # An absent log is not an error. A freshly installed unit that has not yet
+    # run the engine has no files here, and logrotate must not email a failure
+    # about it every night.
+    missingok
+
+    # Never rotate an empty file: it would push a real log out of the retention
+    # window with nothing, during a quiet period.
+    notifempty
+
+    # Rotated files inherit the directory's ownership and stay group-readable
+    # only (0640). Journal-adjacent data is not world readable.
+    create 0640 blucap blucap
+
+    # Apply any script once for the whole glob, not once per file.
+    sharedscripts
+
+    # THERE IS DELIBERATELY NO postrotate SCRIPT. Read this before adding one.
+    #
+    # The reflex is `systemctl kill --signal=SIGHUP blucap-engine` so a
+    # long-lived writer reopens its log. DO NOT ADD THAT HERE. The engine is a
+    # Python process and does not install a SIGHUP handler; the DEFAULT
+    # disposition of SIGHUP is to TERMINATE the process. A nightly logrotate
+    # would silently kill the engine mid-recording, losing the in-flight
+    # segment of all six cameras and leaving the manifest incomplete. It would
+    # look like a random nightly crash and would take a long time to trace back
+    # to logrotate.
+    #
+    # No signal is needed anyway:
+    #   * the engine's own logs go to the journal (StandardOutput=journal),
+    #     which systemd-journald rotates;
+    #   * engine-events.ndjson is size-rotated by the engine itself;
+    #   * per-session engine.log files live under /data/sessions and are
+    #     deliverables, excluded from this file entirely.
+    # So this glob covers only ancillary tooling logs that no long-lived
+    # process holds open. On many installs it legitimately matches nothing,
+    # which `missingok` above handles.
+    #
+    # If a future component DOES hold a *.log here open, give it a SIGHUP
+    # handler that reopens the file FIRST, then add the postrotate -- and guard
+    # it with `systemctl is-active --quiet blucap-engine`, because a non-zero
+    # exit from postrotate makes logrotate report failure for the entire run.
+    #
+    # copytruncate is not an acceptable shortcut either: it races, and anything
+    # written between the copy and the truncate is lost -- on a busy log, that
+    # window is precisely where the interesting lines are.
+}

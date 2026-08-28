@@ -1,0 +1,621 @@
+# ============================================================================
+# blucap engine configuration -- installed as /etc/blucap/config.yaml
+# ============================================================================
+#
+# READ ONCE, AT ENGINE START.
+#
+#   Nothing in this file is re-read while the engine is running. After editing
+#   it you MUST run:
+#
+#       sudo systemctl restart blucap-engine
+#
+#   This is deliberate, not an oversight. The camera map and the encoder
+#   settings are snapshotted verbatim into every session's manifest.json. If a
+#   value could change mid-session the manifest would describe settings that
+#   did not produce the second half of the video, and the recording would be
+#   unattributable months later when an annotation question comes back.
+#
+#   Validate a change WITHOUT restarting the running engine:
+#
+#       /opt/blucap/bin/blucap doctor --config /etc/blucap/config.yaml
+#
+# STRICT SCHEMA.
+#
+#   The loader runs pydantic in extra="forbid" mode. An unknown or misspelled
+#   key is a hard start-up failure naming the exact dotted path (for example
+#   "cameras.2.bitrat: unknown key"). It is never silently ignored. Comment a
+#   key out rather than misspelling it to disable it.
+#
+# SENSOR CONSTRAINT (e-con STURDeCAM31 / Sony ISX031).
+#
+#   The sensor advertises exactly two frame sizes and two rates and nothing
+#   else, verified on this rig with `v4l2-ctl --list-formats-ext`:
+#
+#       1920x1536 @ 30/60 fps        1920x1080 @ 30/60 fps
+#
+#   Width is ALWAYS 1920. V4L2 silently clamps an out-of-range request (asking
+#   for 2048 returns 1920 with no error, so the capture "works" but at the
+#   wrong size), whereas GStreamer caps negotiation is strict and fails
+#   not-negotiated at start-up. The loader rejects any other width outright so
+#   that neither failure mode can reach a recording.
+#
+# ============================================================================
+
+
+# ----------------------------------------------------------------------------
+# cameras -- the six GMSL2 channels
+# ----------------------------------------------------------------------------
+#
+# device: ALWAYS a /dev/cam_* udev symlink, never /dev/videoN.
+#
+#   The kernel assigns /dev/videoN in probe order, which is not stable across
+#   reboots or a deserializer link re-train. The symlinks are created by
+#   /etc/udev/rules.d/99-blucap-cameras.rules, which matches on the V4L2
+#   ATTR{name} (the I2C address of the sensor behind each deserializer
+#   channel) -- the only attribute on this platform that differs per camera.
+#
+# !! THE PHYSICAL POSITION OF EACH CAMERA IS UNVERIFIED ON THIS RIG.          !!
+# !!                                                                          !!
+# !! `role` below is OBSERVED (side-by-side field-of-view comparison, and     !!
+# !! the harness build notes agree). `position` is NEITHER observed nor       !!
+# !! measured -- it is a convention. Note that "observed" is not "measured":  !!
+# !! no controlled FOV/grid measurement has been run on this rig.             !!
+# !!                                                                          !!
+# !! Within the observed wide/narrow split, positions are assigned in         !!
+# !! ascending I2C address order. That ordering is a convention, not a        !!
+# !! measurement: nobody has confirmed which camera looks forward and which   !!
+# !! looks left. Before the first real collection, an installer MUST run the  !!
+# !! one-camera-at-a-time procedure in docs/device-mapping.md and correct     !!
+# !! both this file and 99-blucap-cameras.rules.                              !!
+# !!                                                                          !!
+# !! Recording against an unverified map produces data that is worse than no  !!
+# !! data: every frame is labelled with a position that may be wrong, the     !!
+# !! video looks perfect, and nothing downstream can detect the error.        !!
+#
+# role: wide | narrow. The harness is 4x wide + 2x narrow.
+#
+#   The wide and narrow STURDeCAM31 variants use the identical ISX031 sensor
+#   and report byte-identical V4L2 attributes, so role cannot be PROBED. It
+#   can, however, be OBSERVED, by capturing the same scene from all six
+#   channels and comparing fields of view:
+#
+#       I2C bus 9  (9-0043/44/45/46)  -> 4x WIDE   (heavy barrel distortion)
+#       I2C bus 10 (10-0044/10-0046)  -> 2x NARROW (magnified, straight lines)
+#
+#   The lens split therefore follows the deserializer. The role values below
+#   reflect that observation, which the harness build notes independently
+#   agree with. See docs/device-mapping.md §5 for the evidence and for the
+#   ISP-tuning caveat that applies to the narrow pair.
+#
+# bitrate: bits/second into nvv4l2h265enc, constant-bitrate.
+#   25 Mbit/s at 1920x1536p30 H.265 is the tested quality point for this
+#   programme. Lowering it saves disk linearly but introduces compression
+#   artefacts on fine texture (lane paint, distant signage) that the
+#   annotation team cannot recover. Raising it costs disk linearly: all six
+#   cameras together consume
+#       6 x 25 Mbit/s = 150 Mbit/s = 18.75 MB/s = ~67.5 GB per hour.
+#   Encoding is irreversible; this number cannot be revisited after the fact.
+#
+# enabled: false keeps a camera in the map (so its id and position stay
+#   documented) but excludes it from sessions. Use this for a known-dead
+#   channel rather than deleting the entry, so the manifest history stays
+#   comparable across sessions.
+
+cameras:
+  # --- deserializer A (I2C bus 9): four OBSERVED WIDE lenses ---------------
+  #
+  # role     = observed by comparing captured fields of view (qualitative).
+  # position = UNVERIFIED, assigned in ascending I2C address order.
+
+  - id: front_wide
+    device: /dev/cam_front_wide      # udev: ATTR{name}=="vi-output, isx031 9-0043"  (/dev/video0 today)
+    role: wide
+    position: front
+    bitrate: 25000000
+    width: 1920
+    height: 1536
+    framerate: 30
+    enabled: true
+
+  - id: left
+    device: /dev/cam_left            # udev: ATTR{name}=="vi-output, isx031 9-0044"  (/dev/video1 today)
+    role: wide
+    position: left
+    bitrate: 25000000
+    width: 1920
+    height: 1536
+    framerate: 30
+    enabled: true
+
+  - id: right
+    device: /dev/cam_right           # udev: ATTR{name}=="vi-output, isx031 9-0045"  (/dev/video2 today)
+    role: wide
+    position: right
+    bitrate: 25000000
+    width: 1920
+    height: 1536
+    framerate: 30
+    enabled: true
+
+  - id: rear_wide
+    device: /dev/cam_rear_wide       # udev: ATTR{name}=="vi-output, isx031 9-0046"  (/dev/video3 today)
+    role: wide
+    position: rear
+    bitrate: 25000000
+    width: 1920
+    height: 1536
+    framerate: 30
+    enabled: true
+
+  # --- deserializer B (I2C bus 10): two OBSERVED NARROW lenses -------------
+  #
+  # Only two positions carry a narrow lens in this build, so these are the only
+  # two entries that can be narrow. If verification shows they are swapped,
+  # exchange the two `device:` values below and the matching SYMLINK+= values
+  # in 99-blucap-cameras.rules -- nothing else changes.
+
+  - id: front_narrow
+    device: /dev/cam_front_narrow    # udev: ATTR{name}=="vi-output, isx031 10-0044" (/dev/video4 today)
+    role: narrow
+    position: front
+    bitrate: 25000000
+    width: 1920
+    height: 1536
+    framerate: 30
+    enabled: true
+
+  - id: rear_narrow
+    device: /dev/cam_rear_narrow     # udev: ATTR{name}=="vi-output, isx031 10-0046" (/dev/video5 today)
+    role: narrow
+    position: rear
+    bitrate: 25000000
+    width: 1920
+    height: 1536
+    framerate: 30
+    enabled: true
+
+
+# ----------------------------------------------------------------------------
+# encoder -- snapshotted into every manifest, because encoding is irreversible
+# ----------------------------------------------------------------------------
+encoder:
+  # h265 on Jetson (nvv4l2h265enc). Roughly half the bitrate of H.264 for the
+  # same perceptual quality, which is the difference between 5 and 10 hours of
+  # collection on this disk. Simulate mode (no NVENC) substitutes H.264 and
+  # records that substitution in the manifest rather than pretending.
+  codec: h265
+
+  # 1 = constant bitrate, 0 = variable. CBR is chosen because it makes disk
+  # consumption predictable: the "hours remaining" estimate shown to the
+  # operator is only trustworthy if the encoder cannot suddenly triple its
+  # output on a high-motion scene. Changing this to 0 improves quality per
+  # byte but invalidates the remaining-time estimate.
+  control_rate: 1
+
+  # GOP length in frames. 30 at 30 fps is a 1 second GOP. This bounds seek
+  # granularity for the annotation tooling and bounds how much video is lost
+  # at the head of a segment recovered from an unclean shutdown. Raising it
+  # saves a few percent of bitrate at the cost of coarser seeking and a longer
+  # unrecoverable head; lowering it costs bitrate for no downstream benefit.
+  iframe_interval: 30
+
+  # Repeat SPS/PPS at every IDR. Mandatory here: a stream truncated by a power
+  # cut has no reachable header at the file start, and without in-band
+  # parameter sets the salvaged tail will not decode at all.
+  insert_sps_pps: true
+
+  # Pin the encoder clocks high instead of letting them scale with load.
+  # Deprecated by NVIDIA but still honoured on this L4T; harmless where it is
+  # ignored. Setting false risks the encoder clocking down mid-session and
+  # dropping frames on a 6-camera load.
+  maxperf_enable: true
+
+  # fMP4 fragment length in milliseconds. 1000 ms is a crash-safety floor, not
+  # a tuning knob: an fMP4 that loses power mid-fragment loses at most this
+  # much video, and everything before the last completed fragment remains
+  # playable without repair. Raising it directly increases worst-case data
+  # loss on power interruption -- which, in a vehicle, is the normal way a
+  # session ends.
+  fragment_duration_ms: 1000
+
+
+# ----------------------------------------------------------------------------
+# storage -- where sessions go and when to refuse or stop
+# ----------------------------------------------------------------------------
+#
+# All *_gb values are GiB (1024^3), matching what SessionStore.disk_usage()
+# reports and what `df -h` prints, so the numbers here and the numbers an
+# operator sees on the console are the same numbers.
+#
+# This rig: /dev/nvme0n1p1 on /, 915G total. At the six-camera rate of
+# ~67.5 GB/hour, 678 GB free is roughly 10 hours of collection.
+storage:
+  # One subdirectory per session. Created by install.sh, owned blucap:blucap.
+  # If this is moved to a separate mount, add that mount to RequiresMountsFor=
+  # and ReadWritePaths= in blucap-engine.service or the unit will start with
+  # the directory unwritable inside its mount namespace.
+  root: /data/sessions
+
+  # splitmuxsink segment length in seconds. 60 s is ~187 MB per camera per
+  # segment at 25 Mbit/s -- small enough to copy or re-transfer individually,
+  # large enough that segment-boundary overhead and the per-segment sidecar
+  # CSV are negligible. Shorter segments multiply file count (6 cameras x 60
+  # files/hour at 60 s); longer segments increase what a single corrupt file
+  # costs you.
+  segment_seconds: 60
+
+  # Refuse to START a session below this much free space. Sized so that a
+  # started session gets a useful minimum run: 50 GiB is ~45 minutes of
+  # six-camera capture. Lowering it lets an operator start a session that will
+  # autostop almost immediately.
+  min_free_gb: 50.0
+
+  # Emit a disk.warn event below this. 100 GiB is ~90 minutes of headroom --
+  # enough warning for a driver to finish a route and return to base. It must
+  # be >= min_free_gb or the warning would arrive after the refusal.
+  warn_free_gb: 100.0
+
+  # CLEANLY stop the running session below this, finalising the manifest and
+  # closing every segment. 20 GiB is deliberately well above zero: filling the
+  # filesystem completely would corrupt the in-flight segment of all six
+  # cameras and could leave the manifest unwritable. Must be strictly less
+  # than min_free_gb (the loader enforces this) or a session would stop the
+  # instant it started.
+  autostop_free_gb: 20.0
+
+  # Headroom excluded from the "time remaining" figure shown to the operator,
+  # so the displayed number is time until a clean stop, not time until the
+  # disk is full.
+  keep_free_gb_margin: 5.0
+
+
+# ----------------------------------------------------------------------------
+# sync -- inter-camera synchronisation health
+# ----------------------------------------------------------------------------
+#
+# The rig is hardware-triggered by the deserializer, so all six sensors are
+# supposed to expose inside the same trigger slot. "Spread" is max minus min
+# of the six per-camera CLOCK_MONOTONIC arrival stamps within one slot. It is
+# the single most important quality metric for multi-camera perception data:
+# video that is silently 15 ms out of sync looks perfectly fine and is useless
+# for anything that fuses cameras.
+sync:
+  # Trigger slot width in microseconds. 33333 us = one frame period at 30 fps.
+  # Must track `framerate` above -- at 60 fps this becomes 16666.
+  slot_us: 33333
+
+  # Above this spread, log sync.spread_warn. 2000 us (2 ms) is ~6% of a frame
+  # period: comfortably above normal kernel arrival jitter on this platform,
+  # low enough to catch a link degrading before it hurts. Raising it hides
+  # early degradation; lowering it floods the event log with jitter noise.
+  #
+  # ---------------------------------------------------------------------------
+  # CALIBRATED FROM MEASUREMENT ON THE REFERENCE RIG -- READ BEFORE CHANGING.
+  #
+  # blucap measures spread as the difference in *arrival* time of buffers at the
+  # v4l2 source pad. That is the only inter-camera timing this software can
+  # observe; it is NOT exposure time. Measured on the reference AGX Orin with
+  # six hardware-triggered ISX031s:
+  #
+  #   * every camera runs at 30.000 fps and the six agree with each other on
+  #     frame period to within 6-9 ppm, run after run -- conclusive evidence of
+  #     a single common trigger;
+  #   * within one session the inter-camera arrival offsets are CONSTANT
+  #     (~1.5 ms jitter, no drift over 80 s);
+  #   * but the offsets are re-drawn on every start, always landing somewhere
+  #     inside one 33.3 ms frame period. Observed max spread across runs:
+  #     22.4, 24.1, 25.9, 27.5, 28.2, 31.5 ms.
+  #
+  # Each V4L2 stream begins at an arbitrary phase within the trigger cycle and
+  # then holds it. So an idealised 2 ms arrival spread is UNACHIEVABLE on this
+  # hardware, and leaving the threshold there marks every single session FAILED
+  # -- which destroys the signal value of the verdict entirely.
+  #
+  # The defaults below are therefore set to what arrival-time measurement can
+  # actually resolve: cameras separated by more than one trigger period. Rate
+  # lock -- the property that genuinely matters and that DOES detect a camera
+  # gone free-running -- is enforced by trigger_ppm_tolerance below and by
+  # 'blucap doctor --full', which compares the cameras against each other.
+  #
+  # If your rig phase-aligns its streams at start, tighten these back down to
+  # 2000/10000 and you will get a much sharper detector. Verify with
+  # 'blucap doctor --full' before trusting either setting.
+  # ---------------------------------------------------------------------------
+  warn_spread_us: 33333
+
+  # Above this, log sync.spread_fail AND open a tainted range in the manifest
+  # so downstream tooling can exclude the affected time span automatically.
+  # Set to 1.5 frame periods: past this the cameras are more than one trigger
+  # apart, which arrival-time measurement CAN distinguish from the per-start
+  # phase offset described above. Raising this is the single easiest way to
+  # silently ship unusable fused data.
+  fail_spread_us: 50000
+
+  # Consecutive seconds back under warn_spread_us before a tainted range is
+  # closed. Prevents a flapping link from shredding the manifest into hundreds
+  # of one-frame tainted ranges.
+  recover_seconds: 10
+
+  # Expected inter-frame period in microseconds; 33333 us at 30 fps.
+  trigger_period_us: 33333
+
+  # How far the MEDIAN measured period may deviate from trigger_period_us, in
+  # parts per million, before it is anomalous. 100 ppm is far tighter than any
+  # real crystal error and catches the failure that matters: a camera that has
+  # silently dropped out of hardware trigger and is free-running on its own
+  # oscillator. Such a camera still delivers 30 fps and looks healthy in every
+  # other metric.
+  trigger_ppm_tolerance: 100.0
+
+  # The deviation must persist this long before sync.trigger_anomaly fires,
+  # so a momentary scheduling hiccup is not reported as a trigger fault.
+  trigger_anomaly_seconds: 10
+
+  # Spread is mathematically undefined with fewer than two cameras reporting
+  # in a slot. Below this count the engine records "unavailable" rather than
+  # inventing a value.
+  min_cameras_for_spread: 2
+
+
+# ----------------------------------------------------------------------------
+# thermal -- degrees Celsius
+# ----------------------------------------------------------------------------
+#
+# A vehicle roof box in summer is the worst thermal environment this hardware
+# will see. Sustained NVENC on six 1920x1536 streams is a heavy, constant
+# load, and silent thermal throttling shows up in the data as dropped frames
+# with no other explanation.
+thermal:
+  # Emit thermal.warn. 85 C is below the point at which the Orin begins
+  # aggressive clock throttling, so the warning arrives while there is still
+  # time to act (open a vent, reduce cameras, end the route).
+  warn_c: 85.0
+
+  # Emit thermal.critical and CLEANLY STOP the session, recording the thermal
+  # stop reason in the manifest. Raising this does not make the hardware
+  # cooler; it trades a clean, documented stop for an undocumented one full of
+  # throttle-induced frame drops. Must be greater than warn_c.
+  critical_c: 95.0
+
+  # Empty list = auto-discover every readable zone under /sys/class/thermal.
+  #
+  # The nine zones present on this rig are:
+  #   zone0 cpu-thermal   zone1 gpu-thermal   zone2 cv0-thermal
+  #   zone3 cv1-thermal   zone4 cv2-thermal   zone5 soc0-thermal
+  #   zone6 soc1-thermal  zone7 soc2-thermal  zone8 tj-thermal
+  #
+  # VERIFIED TRAP: the three cv*-thermal zones exist and are readable as
+  # files, but reading their "temp" returns an EMPTY STRING on this L4T. The
+  # reader treats an unparseable zone as unavailable and skips it rather than
+  # raising or, worse, substituting 0 C. Naming a cv zone explicitly here
+  # would therefore watch a zone that never reports.
+  #
+  # tj-thermal ("junction") is the hottest and the one that actually governs
+  # throttling; auto-discovery includes it.
+  zones: []
+
+
+# ----------------------------------------------------------------------------
+# watchdog -- per-camera stall detection and the systemd liveness ping
+# ----------------------------------------------------------------------------
+watchdog:
+  # No buffer on a camera's source pad for this long counts as a stall.
+  # 500 ms is 15 frame periods at 30 fps -- unambiguous (a healthy camera
+  # never goes 15 frames silent) while still detecting a dead GMSL link fast
+  # enough that only a fraction of a segment is lost. Lowering it toward one
+  # frame period causes false restarts on normal scheduling jitter.
+  stall_ms: 500
+
+  # Window over which repeated stalls are counted.
+  restart_window_s: 60
+
+  # Restarts tolerated inside restart_window_s before the camera is DISABLED
+  # and the session continues in DEGRADED state with the remaining cameras.
+  # 1 means: restart once, and if it stalls again within the minute, stop
+  # fighting it. A camera that stalls repeatedly is a hardware fault, and an
+  # endless restart loop would corrupt the other five streams' timing while
+  # producing nothing usable from the sixth.
+  max_restarts_in_window: 1
+
+  # Give up on a pipeline restart after this long and treat it as failed.
+  restart_timeout_ms: 10000
+
+  # How often the asyncio loop sends WATCHDOG=1 to systemd, in seconds.
+  # MUST stay well under WatchdogSec=15 in blucap-engine.service. At 5 s the
+  # engine must miss three consecutive pings before systemd kills it, which
+  # means a genuinely wedged event loop rather than one slow iteration.
+  # Raising this past ~7 s risks systemd killing a healthy engine; the value
+  # and WatchdogSec must be changed together.
+  systemd_watchdog_interval_s: 5.0
+
+
+# ----------------------------------------------------------------------------
+# metrics -- sampling into metrics.jsonl and the in-memory ring for the GUI
+# ----------------------------------------------------------------------------
+metrics:
+  # Sample period in seconds for metrics.jsonl. 2.0 s over a 4-hour session is
+  # ~7200 samples -- fine granularity for post-hoc thermal and throttle
+  # analysis at negligible size next to the video.
+  interval_seconds: 2.0
+
+  # Minutes of history kept in memory for GUI charts. Bounded on purpose: the
+  # engine must have a flat memory profile over a multi-hour session, so the
+  # ring drops old samples rather than growing. metrics.jsonl on disk is the
+  # complete record.
+  ring_minutes: 10
+
+  # tegrastats --interval, in milliseconds. This is the only source for GPU
+  # and NVENC utilisation and for the EMC/throttle flags.
+  tegrastats_interval_ms: 1000
+
+  # Set false to skip tegrastats entirely and read sysfs/procfs from the
+  # start. Do that only if tegrastats is misbehaving: the sysfs path cannot
+  # report NVENC load or throttle state, and those fields become null (they
+  # are recorded as unavailable, never fabricated).
+  tegrastats_enabled: true
+
+
+# ----------------------------------------------------------------------------
+# thumbnails -- on-demand preview, OFF by default
+# ----------------------------------------------------------------------------
+#
+# When a client asks for thumbnails the engine adds a tee with a downscaled
+# JPEG branch FOR THAT ONE CAMERA. It never decodes the recorded streams.
+# Off by default because preview is an operator convenience and the recording
+# is the product: no client action should ever be able to perturb the capture
+# path. Enabling this adds a small, constant GPU and CPU cost per previewing
+# camera.
+thumbnails:
+  enabled: false
+  width: 320
+  height: 240
+  fps: 1
+  jpeg_quality: 70
+
+
+# ----------------------------------------------------------------------------
+# runtime -- sockets, logging
+# ----------------------------------------------------------------------------
+runtime:
+  # JSON-RPC 2.0 control socket. Created mode 0660, group blucap, by the
+  # engine. Membership of the blucap group is what authorises a user to start
+  # and stop recordings; there is no other authentication, so do not widen
+  # these permissions.
+  control_socket: /run/blucap/control.sock
+
+  # Newline-delimited JSON event stream. Read-only fan-out to any number of
+  # clients. Clients may attach and detach at any time and a recording never
+  # depends on one being alive.
+  event_socket: /run/blucap/events.sock
+
+  # Must match RuntimeDirectory=blucap in the unit file. Created 0750
+  # blucap:blucap by systemd-tmpfiles and by systemd itself, and wiped on
+  # reboot -- a stale socket from a crashed engine can never be inherited.
+  runtime_dir: /run/blucap
+
+  # DEBUG is extremely verbose (per-frame) and will itself perturb timing on a
+  # six-camera load. Use it for bench diagnosis only, never in a vehicle.
+  log_level: INFO
+
+  # false = human-readable text in the journal. Set true for fleet log
+  # shipping, where a parser consumes the lines.
+  log_json: false
+
+  # Engine-wide event log that SPANS sessions, complementing the append-only
+  # per-session events.ndjson. This is where you look for the event that
+  # happened between sessions -- a crash, a failed start, a device that never
+  # appeared.
+  engine_event_log: /var/log/blucap/engine-events.ndjson
+
+  # Size-based rotation threshold in bytes (64 MiB) and how many rotated files
+  # to keep. 64 MiB x (1 + 5) = 384 MiB worst case. Bounded on purpose: the
+  # log lives on the same filesystem as the sessions, and an unbounded log
+  # would eventually eat the recording space it exists to protect.
+  engine_event_log_max_bytes: 67108864
+  engine_event_log_backups: 5
+
+  # Mirror events into the journal at matching severity. Keep true: it is what
+  # makes `journalctl -u blucap-engine` a complete account of a fault, so a
+  # remote diagnosis does not require pulling files off the vehicle.
+  journald_mirror: true
+
+
+# ----------------------------------------------------------------------------
+# baseline -- refuse to record on an unexpected software stack
+# ----------------------------------------------------------------------------
+#
+# A JetPack or camera-driver update can silently change capture timing while
+# every visible symptom stays normal. The baseline pins the stack that passed
+# hardware acceptance so such a change is caught at session start rather than
+# discovered in the data.
+baseline:
+  # Captured on an accepted rig with:
+  #     blucap doctor --capture-baseline
+  path: /etc/blucap/baseline.json
+
+  # SHIPPED FALSE, ON PURPOSE.
+  #
+  # A freshly installed unit has no baseline.json yet, and a fresh install
+  # that refuses to record is worse than one that records with a warning.
+  #
+  # ACCEPTANCE STEP -- do this once per unit, then set enforce: true:
+  #     sudo -u blucap /opt/blucap/bin/blucap doctor --capture-baseline
+  #     sudo sed -i 's/^  enforce: false/  enforce: true/' /etc/blucap/config.yaml
+  #     sudo systemctl restart blucap-engine
+  #
+  # With enforce: true a mismatch refuses the session unless --force is given,
+  # and a forced mismatch is logged as a WARN incident and recorded in the
+  # manifest so the affected data is identifiable later.
+  enforce: false
+
+  # Inline overrides. Each takes precedence over the captured file, and an
+  # unset field is simply not compared, so a partial pin is valid. Left unset
+  # here because this rig's values belong in baseline.json, captured from the
+  # live system -- transcribing them by hand into a fleet-wide config file is
+  # how you end up pinning a value that was never actually measured.
+  #
+  # For reference, the values read from this rig on 2026-07-31 were:
+  #     l4t_release       R39.2.0
+  #     kernel_release    6.8.12-1021-tegra
+  #     gstreamer_version 1.24.2
+  #     camera_driver     isx031_camera  (nvidia-l4t-camera 39.2.0-20260601141651)
+  #
+  # l4t_release: R39.2.0
+  # kernel_release: 6.8.12-1021-tegra
+  # gstreamer_version: 1.24.2
+  # camera_driver: isx031_camera
+
+
+# ----------------------------------------------------------------------------
+# imu / gnss -- serial sensors (optional)
+# ----------------------------------------------------------------------------
+#
+# Both default to enabled:false, so a camera-only rig needs neither section.
+#
+# device: ALWAYS a /dev/blucap_* udev symlink from 99-blucap-sensors.rules.
+#   /dev/ttyUSB0 and /dev/ttyACM0 are assigned in probe order and move if the
+#   devices are replugged in a different sequence.
+#
+# required: false means a missing or unplugged sensor logs a WARN and the
+#   cameras still record. true makes preflight refuse to start the session, the
+#   same treatment a missing camera gets. Default false: a loose USB plug
+#   should not cost a drive.
+#
+# TIMING, and why rate_hz and baudrate are coupled:
+#   One MTData2 sample measured 54.1 bytes on the wire on this rig. At 10 bits
+#   per byte, 400 Hz needs 216 kbit/s -- 188 % of a 115200 link, and the device
+#   does not report over-running it, it simply stops delivering samples.
+#   Preflight does this arithmetic and refuses the combination. Raise baudrate
+#   to 921600 before raising rate_hz.
+#
+#   The Xsens FTDI bridge ships with latency_timer=16 ms, which is longer than
+#   one sample period at 100 Hz and quantises every arrival stamp. The udev rule
+#   sets it to 1. Measured effect on the clock-fit residual: p50 26.2 ms -> 0.47 ms.
+#
+# imu:
+#   enabled: true
+#   id: imu0
+#   device: /dev/blucap_imu
+#   baudrate: 115200
+#   rate_hz: 100
+#   required: false
+#   stall_ms: 500
+#   log_raw: true              # verbatim XBus stream, ~54 B/sample
+#   include_magnetometer: false
+#   include_quaternion: false  # a filtered product, not a measurement
+#
+# gnss:
+#   enabled: true
+#   id: gnss0
+#   device: /dev/blucap_gnss
+#   baudrate: 115200           # ignored: NEO-F9P is USB CDC-ACM
+#   nav_rate_hz: 5             # 25 Hz single-constellation, far less with all four
+#   dynamic_model: automotive
+#   required: false
+#   stall_ms: 3000
+#   log_raw: true              # verbatim UBX stream, ~100 B/fix
+#   include_nav_sat: false     # per-satellite CN0/elevation; diagnoses a bad fix
+#   include_raw_observables: false
+#     # RXM-RAWX + RXM-SFRBX, needed to post-process to centimetre accuracy
+#     # against a base station. NOT recoverable after the fact -- without it the
+#     # receiver gives standalone metre-level only.

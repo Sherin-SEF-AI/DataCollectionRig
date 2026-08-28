@@ -1,0 +1,107 @@
+# !!! DO NOT ENABLE THIS UNIT. IT BREAKS THE RIG AT BOOT. !!!
+#
+# Kept only as the record of a disproven approach; see
+# docs/full-rig-verification.md section 6.
+#
+# STATUS 2026-08-28: the WARM-rig pathology below is gone, the COLD blocker is
+# NOT cleared. Both deserializers failed after the 08-16 measurements and the
+# board was serviced; SW2 was cycled to external and back to internal. On the
+# repaired hardware, warm, all six cameras: median spread 58 us (was 1412 us),
+# 0 dropped frames in 2 min (was ~8/min), 30.004 fps, triggered period
+# 33.3605 ms against a 33.3336 ms free-run control. That is a genuinely
+# different FSIN source. It still does not license enabling this unit: the
+# 08-16 failure recorded below is a COLD failure, and nobody has re-run the
+# cold path on the repaired hardware. Section 6 lists the exact experiment
+# that would clear it. Until that experiment passes, this banner stands.
+#
+# Setting frame_sync_mode=1 from a COLD BOOT -- before any process has streamed
+# the cameras -- leaves four of the six nodes unable to deliver a single frame.
+# Measured on 2026-08-16, session 20260816T110356Z-f1bfb4e3:
+#
+#   verdict FAILED, 39 s, 289 segments, 332 camera restarts
+#   front_narrow / rear_narrow / rear_wide / right : 0 frames, 100+ restarts
+#   front_wide / left                              : ~14 % drop rate
+#   first error: "Signal lost -- No input source was detected"
+#   then a restart storm self-colliding on "Device is busy"
+#
+# The same control set on a WARM rig (after the cameras have streamed at least
+# once) works and gives the ~20x alignment improvement documented in section 4.
+# That difference is why this unit looked safe and is not: it was validated
+# warm and applies the setting cold.
+#
+# Control run with frame_sync_mode=0 immediately afterwards, same engine, same
+# config: verdict CLEAN, 0 drops, 0 restarts on all six.
+#
+# ---------------------------------------------------------------------------
+# Original intent, retained for context:
+# Hold frame_sync_mode=1 on all six ISX031 nodes across reboots.
+#
+# WHY THIS UNIT EXISTS
+#
+# frame_sync_mode is a plain V4L2 bool on the isx031 driver with default=0. It
+# is loose runtime state: nothing in blucap sets it, and it resets to 0 every
+# time the driver loads. Without this unit the rig comes back from a reboot
+# free-running, the six cameras drift ~24 ms apart, and NOTHING reports an
+# error -- fps is nominal, no frames drop, the verdict is CLEAN, and the only
+# symptom is that frame tuples are no longer simultaneous. That is a silent
+# data-quality regression discovered months later, which is precisely the
+# failure class docs/full-rig-verification.md exists to prevent.
+#
+# Ordered Before=blucap-engine.service so the control is already set when the
+# first pipeline opens a device.
+#
+# TRADE-OFF, READ BEFORE ENABLING: slaving the sensors to FSIN buys ~20x better
+# inter-camera alignment (median spread 23938 us -> 1412 us) but this unit's
+# FSIN source currently drops roughly one frame per camera per minute, which
+# marks sessions TAINTED. See docs/full-rig-verification.md section 4.
+#   SUPERSEDED 2026-08-28 (warm rig, repaired deserializers): spread 58 us,
+#   0 drops in 2 min. The drop half of this trade-off no longer reproduces.
+#   The cold-boot blocker in section 6 is what still gates this unit.
+#
+# LATENT ORDERING DEFECT, fix before any cold-path experiment:
+# After=/Wants=dev-video0.device dev-video5.device is a NO-OP as written. The
+# isx031 nodes carry TAGS=:uaccess:seat: and no "systemd" tag, so systemd never
+# activates those .device units -- they sit "loaded / inactive (dead)" forever
+# and impose no ordering. This unit is therefore free to run before /dev/video*
+# exist, in which case its fail-loud ExecStart exits 1 on every boot. A udev
+# rule tagging the nodes plus an ExecStartPre readiness probe is staged in
+# econ-setup/boot-sync/ (99-isx031-systemd.rules, blucap-framesync-wait,
+# dropin/10-wait-for-nodes.conf). Without that fix, a cold-path experiment
+# would measure this ordering bug rather than the FSIN question.
+#
+# Install:
+#   sudo cp packaging/blucap-framesync.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now blucap-framesync.service
+#
+# Revert to free-running:
+#   sudo systemctl disable --now blucap-framesync.service
+#   for d in 0 1 2 3 4 5; do v4l2-ctl -d /dev/video$d --set-ctrl frame_sync_mode=0; done
+
+[Unit]
+Description=blucap: enable ISX031 hardware frame sync on all six cameras
+Documentation=file:///opt/blucap/docs/full-rig-verification.md
+After=dev-video0.device dev-video5.device
+Wants=dev-video0.device dev-video5.device
+Before=blucap-engine.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+
+# Fail loudly if a node is missing rather than half-configuring the rig: a
+# partially synced rig is worse than an unsynced one, because the spread then
+# depends on which cameras happened to enumerate.
+ExecStart=/bin/sh -c 'for d in 0 1 2 3 4 5; do \
+    /usr/bin/v4l2-ctl -d /dev/video$d --set-ctrl frame_sync_mode=1 || exit 1; \
+done'
+
+# Read back what was actually applied. The driver silently clamps out-of-range
+# control writes, so a successful write is not evidence of the value taking.
+ExecStart=/bin/sh -c 'for d in 0 1 2 3 4 5; do \
+    v=$(/usr/bin/v4l2-ctl -d /dev/video$d --get-ctrl frame_sync_mode | cut -d" " -f2); \
+    [ "$v" = "1" ] || { echo "video$d frame_sync_mode=$v, expected 1" >&2; exit 1; }; \
+done; echo "frame_sync_mode=1 confirmed on all six nodes"'
+
+[Install]
+WantedBy=multi-user.target
